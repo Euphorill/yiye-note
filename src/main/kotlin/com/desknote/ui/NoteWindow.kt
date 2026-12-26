@@ -1,7 +1,6 @@
 package com.desknote.ui
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,12 +14,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -39,13 +35,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -57,8 +49,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -86,15 +76,6 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlin.random.Random
-
-private val Ink = Color(0xFF2E2A24)
-private val InkMuted = Color(0x992E2A24)
-private val CardShape = RoundedCornerShape(10.dp)
-private val ShadowPad = 10.dp
-private val HeaderHeight = 36.dp
-
-private fun collapsedWindowHeight() = ShadowPad * 2 + HeaderHeight
 
 @Composable
 fun NoteWindow(note: NoteState, controller: AppController) {
@@ -293,14 +274,11 @@ private fun NoteSurface(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer { rotationZ = tilt }
-                .shadow(
-                    elevation = if (editing || note.collapsed) 4.dp else 10.dp,
-                    shape = CardShape,
-                    clip = false
+                .noteCard(
+                    color = note.color,
+                    seed = note.id.hashCode(),
+                    elevation = if (editing || note.collapsed) CardElevationActive else CardElevation
                 )
-                .clip(CardShape)
-                .background(Color(note.color.argb))
-                .paperTexture(note.id.hashCode())
                 .then(
                     if (flash) Modifier.border(2.dp, Color(0xFFFFA43B), CardShape) else Modifier
                 )
@@ -316,39 +294,6 @@ private fun NoteSurface(
             }
         }
     }
-}
-
-/** 纸纹 + 顶部压痕，让便签不像一块纯色矩形 */
-private fun Modifier.paperTexture(seed: Int): Modifier = this.drawWithContent {
-    drawContent()
-    val random = Random(seed)
-    val speckle = Color(0x142E2A24)
-    repeat(150) {
-        drawCircle(
-            color = speckle,
-            radius = 0.5f + random.nextFloat() * 1.1f,
-            center = Offset(random.nextFloat() * size.width, random.nextFloat() * size.height)
-        )
-    }
-    drawLine(
-        color = Color(0x0F2E2A24),
-        start = Offset(0f, 0f),
-        end = Offset(size.width, 0f),
-        strokeWidth = 3f
-    )
-}
-
-/** 顶部一小条半透明“胶带” */
-@Composable
-private fun Tape(modifier: Modifier) {
-    Box(
-        modifier
-            .offset(y = 2.dp)
-            .size(width = 64.dp, height = 14.dp)
-            .graphicsLayer { rotationZ = -2.5f }
-            .background(Color(0x3CFFFFFF), RoundedCornerShape(2.dp))
-            .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(2.dp))
-    )
 }
 
 private fun tiltOf(id: String): Float {
@@ -409,18 +354,13 @@ private fun Header(
     ) {
         PinIcon(note.level)
         Spacer(Modifier.width(6.dp))
-        Text(
+        NoteTitle(
             text = note.displayTitle(),
             modifier = Modifier
                 .weight(1f)
                 .clickable(enabled = !note.locked) {
                     if (note.collapsed) controller.setCollapsed(note.id, false) else onEditingChange(true)
-                },
-            color = Ink,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+                }
         )
         if (note.locked) {
             LockChip { controller.setLocked(note.id, false) }
@@ -441,24 +381,6 @@ private fun Header(
 }
 
 @Composable
-private fun PinIcon(level: WindowLevel) {
-    if (level != WindowLevel.TOP && level != WindowLevel.SMART) return
-    val tint = if (level == WindowLevel.TOP) Color(0xFFB5543F) else Color(0xFF7A6A55)
-    Canvas(Modifier.size(11.dp)) {
-        val w = size.width
-        val h = size.height
-        drawCircle(tint, radius = w * 0.24f, center = Offset(w * 0.5f, h * 0.3f))
-        val path = Path().apply {
-            moveTo(w * 0.32f, h * 0.34f)
-            lineTo(w * 0.68f, h * 0.34f)
-            lineTo(w * 0.5f, h * 0.82f)
-            close()
-        }
-        drawPath(path, tint)
-    }
-}
-
-@Composable
 private fun LockChip(onClick: () -> Unit) {
     Box(
         modifier = Modifier
@@ -468,23 +390,6 @@ private fun LockChip(onClick: () -> Unit) {
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
         Text("已锁", color = InkMuted, fontSize = 10.sp)
-    }
-}
-
-@Composable
-private fun ProgressChip(done: Int, total: Int) {
-    val allDone = done >= total
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (allDone) Color(0x2E7E9C82) else Color(0x1A000000))
-            .padding(horizontal = 6.dp, vertical = 2.dp)
-    ) {
-        Text(
-            text = "$done/$total",
-            color = if (allDone) Color(0xFF4F7A58) else InkMuted,
-            fontSize = 10.sp
-        )
     }
 }
 
@@ -607,6 +512,13 @@ private fun MenuButton(
                 }
             }
             DropdownMenuItem(
+                text = { Text("导出为图片…") },
+                onClick = {
+                    expanded = false
+                    controller.openExport(note.id)
+                }
+            )
+            DropdownMenuItem(
                 text = { Text("隐藏") },
                 onClick = {
                     expanded = false
@@ -659,7 +571,7 @@ private fun ReadBody(
                     note.text.split('\n').forEachIndexed { index, line ->
                         val task = parseTaskLine(line)
                         if (task == null) {
-                            Text(line, color = Ink, fontSize = 14.sp, lineHeight = 21.sp)
+                            NoteTextLine(line)
                         } else {
                             // 点这一行只切换勾选，不进入编辑态
                             TaskRow(
@@ -675,65 +587,23 @@ private fun ReadBody(
         }
         if (note.tags.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                note.tags.forEach { tag ->
-                    Text(
-                        text = tag,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0x1F000000))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        color = InkMuted,
-                        fontSize = 10.sp,
-                        maxLines = 1
-                    )
-                }
-            }
+            TagFlow(note.tags)
         }
     }
 }
 
 @Composable
 private fun TaskRow(done: Boolean, content: String, enabled: Boolean, onToggle: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(4.dp))
-            .clickable(
-                enabled = enabled,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onToggle
-            )
-            .padding(vertical = 1.dp),
-        verticalAlignment = Alignment.Top
-    ) {
-        Box(
-            modifier = Modifier
-                .padding(top = 4.dp)
-                .size(13.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(if (done) Color(0xFF7E9C82) else Color(0x00000000))
-                .border(
-                    width = 1.5.dp,
-                    color = if (done) Color(0xFF7E9C82) else Color(0x66000000),
-                    shape = RoundedCornerShape(4.dp)
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            if (done) {
-                Text("✓", color = Color.White, fontSize = 9.sp, lineHeight = 9.sp)
-            }
-        }
-        Spacer(Modifier.width(7.dp))
-        Text(
-            text = content.ifEmpty { "（空待办）" },
-            color = if (done) Color(0x772E2A24) else Ink,
-            fontSize = 14.sp,
-            lineHeight = 21.sp,
-            textDecoration = if (done) TextDecoration.LineThrough else null
+    TaskRowVisual(
+        done = done,
+        content = content,
+        modifier = Modifier.clickable(
+            enabled = enabled,
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = onToggle
         )
-    }
+    )
 }
 
 @Composable

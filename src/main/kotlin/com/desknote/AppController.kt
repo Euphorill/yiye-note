@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.desknote.export.ExportRequest
 import com.desknote.platform.Autostart
 import com.desknote.platform.CURRENT_BOUNDS_VERSION
 import com.desknote.platform.Hotkeys
@@ -33,6 +34,11 @@ class AppController(private val store: Store = Store()) {
 
     var focusRequest by mutableStateOf<FocusRequest?>(null)
         private set
+
+    /** 导出图片预览请求；只保存便签的内存快照，不写回便签数据 */
+    var exportRequest by mutableStateOf<ExportRequest?>(null)
+        private set
+    private var exportRequestSeq = 0
 
     /** 局域网接口的固定令牌，首次启动生成并持久化 */
     val apiToken: String = store.apiToken()
@@ -379,6 +385,20 @@ class AppController(private val store: Store = Store()) {
 
     fun openSearch() {
         searchOpen = true
+    }
+
+    /**
+     * 打开导出预览：对便签做内存快照并强制展开（折叠便签导出完整卡片），
+     * 不改 notes 里的任何数据，也不触发保存。
+     */
+    fun openExport(noteId: String) {
+        val note = notes.firstOrNull { it.id == noteId } ?: return
+        exportRequestSeq += 1
+        exportRequest = ExportRequest(exportRequestSeq, note.copy(collapsed = false))
+    }
+
+    fun closeExport() {
+        exportRequest = null
     }
 
     fun closeSearch() {

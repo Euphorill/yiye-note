@@ -7,6 +7,7 @@ import androidx.compose.ui.window.application
 import com.desknote.platform.Hotkeys
 import com.desknote.platform.SingleInstance
 import com.desknote.platform.ShowRequestWatcher
+import com.desknote.ui.ExportPreviewWindow
 import com.desknote.ui.NoteWindow
 import com.desknote.ui.SearchPanelWindow
 import com.desknote.ui.TrayController
@@ -54,6 +55,12 @@ fun main() {
         if (controller.searchOpen) {
             key("search-panel") {
                 SearchPanelWindow(controller)
+            }
+        }
+
+        controller.exportRequest?.let { request ->
+            key("export-${request.id}") {
+                ExportPreviewWindow(request, controller)
             }
         }
 
