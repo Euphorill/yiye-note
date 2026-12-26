@@ -36,8 +36,6 @@ import com.desknote.AppController
 import com.desknote.NoteState
 import com.desknote.taskProgress
 import java.awt.GraphicsEnvironment
-import java.awt.Toolkit
-import java.awt.datatransfer.StringSelection
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 
@@ -45,6 +43,14 @@ private val MenuWidth = 250.dp
 private val MenuInk = Color(0xFF2E2A24)
 private const val VISIBLE_ROWS = 8
 private const val ROW_HEIGHT = 30
+private const val MENU_ROW_HEIGHT = 32
+private const val SEPARATOR_HEIGHT = 5
+private const val MENU_VERTICAL_PADDING = 8
+/** 主菜单固定行数：新建、搜索、网格排列、右上角堆叠、显示全部、隐藏全部、开机自启、高级设置、退出 */
+private const val FIXED_ROWS = 9
+private const val FIXED_SEPARATORS = 6
+/** 非整数缩放下每行 dp→px 逐项取整的余量，避免最后一行被裁切 */
+private const val HEIGHT_SLACK = 4
 
 @Composable
 fun TrayMenuWindow(controller: AppController, onExit: () -> Unit) {
@@ -56,11 +62,10 @@ fun TrayMenuWindow(controller: AppController, onExit: () -> Unit) {
 
     val notes = controller.notes
     val visibleRows = minOf(notes.size, VISIBLE_ROWS)
-    // 基础项：新建/搜索 + 排列 + 显隐 + 自启 + 局域网接口 + 退出 + 分隔线 + 上下留白
-    val baseHeight = 284 + 5 + 32 +
-        (if (controller.apiEnabled) 32 else 0) +
-        (if (controller.apiError != null) 32 else 0)
-    val menuHeight = (baseHeight + visibleRows * ROW_HEIGHT).dp
+    // 固定项（见 FIXED_ROWS / FIXED_SEPARATORS）+ 上下留白 + 便签列表（没有便签时是“还没有便签”占位行）
+    val fixedHeight = FIXED_ROWS * MENU_ROW_HEIGHT + FIXED_SEPARATORS * SEPARATOR_HEIGHT + MENU_VERTICAL_PADDING
+    val notesHeight = if (notes.isEmpty()) ROW_HEIGHT else visibleRows * ROW_HEIGHT
+    val menuHeight = (fixedHeight + notesHeight + HEIGHT_SLACK).dp
 
     val positionX = maxOf(0.dp, (menu.x / scale).dp - MenuWidth)
     val positionY = maxOf(0.dp, (menu.y / scale).dp - menuHeight)
@@ -160,29 +165,8 @@ fun TrayMenuWindow(controller: AppController, onExit: () -> Unit) {
                 controller.closeTrayMenu()
             }
             Separator()
-            MenuRow(if (controller.apiEnabled) "局域网接口  ✓" else "局域网接口") {
-                controller.toggleApi()
-                controller.closeTrayMenu()
-            }
-            if (controller.apiEnabled) {
-                MenuRow("复制接口信息") {
-                    val clipboard = Toolkit.getDefaultToolkit().systemClipboard
-                    clipboard.setContents(StringSelection(controller.apiInfo()), null)
-                }
-            }
-            if (controller.apiError != null) {
-                Box(
-                    Modifier.fillMaxWidth().height(ROW_HEIGHT.dp).padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Text(
-                        "接口启动失败：${controller.apiError}",
-                        color = Color(0xFFB04A3A),
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+            MenuRow("高级设置…") {
+                controller.openAdvancedSettings()
             }
             Separator()
             MenuRow("退出") {
@@ -251,7 +235,7 @@ private fun MenuRow(label: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(32.dp)
+            .height(MENU_ROW_HEIGHT.dp)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.CenterStart

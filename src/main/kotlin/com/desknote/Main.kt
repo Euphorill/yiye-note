@@ -7,6 +7,7 @@ import androidx.compose.ui.window.application
 import com.desknote.platform.Hotkeys
 import com.desknote.platform.SingleInstance
 import com.desknote.platform.ShowRequestWatcher
+import com.desknote.ui.AdvancedSettingsWindow
 import com.desknote.ui.ExportPreviewWindow
 import com.desknote.ui.NoteWindow
 import com.desknote.ui.SearchPanelWindow
@@ -58,6 +59,12 @@ fun main() {
             }
         }
 
+        if (controller.advancedSettingsOpen) {
+            key("advanced-settings") {
+                AdvancedSettingsWindow(controller)
+            }
+        }
+
         controller.exportRequest?.let { request ->
             key("export-${request.id}") {
                 ExportPreviewWindow(request, controller)
@@ -66,8 +73,9 @@ fun main() {
 
         // 便签窗口始终留在组合里，用 visible 控制显示：全部隐藏时如果没有窗口存在，
         // Compose 的 application 会直接结束进程，托盘也就跟着没了。
+        // key 带上重建代次：恢复备份后 notesGeneration 自增，全部便签窗口整体重建，不留旧文字/编辑态
         controller.notes.forEach { note ->
-            key(note.id) {
+            key("${note.id}#${controller.notesGeneration}") {
                 NoteWindow(note, controller)
             }
         }

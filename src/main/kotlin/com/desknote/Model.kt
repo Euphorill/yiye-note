@@ -35,11 +35,14 @@ enum class NoteColor(val label: String, val argb: Long) {
             "GRAY" to OTHER
         )
 
-        fun fromRaw(raw: String?): NoteColor {
-            if (raw.isNullOrBlank()) return TODO
+        /** 严格识别颜色名（含旧版 YELLOW/BLUE/MINT/PINK/GRAY），不认识返回 null；备份校验用 */
+        fun fromRawOrNull(raw: String?): NoteColor? {
+            if (raw.isNullOrBlank()) return null
             entries.firstOrNull { it.name == raw }?.let { return it }
-            return legacy[raw] ?: TODO
+            return legacy[raw]
         }
+
+        fun fromRaw(raw: String?): NoteColor = fromRawOrNull(raw) ?: TODO
     }
 }
 
@@ -91,6 +94,9 @@ data class AppState(
 
 /** 托盘菜单的屏幕坐标（像素） */
 data class TrayMenuState(val x: Int, val y: Int)
+
+/** 高级设置浮窗里的操作提示（备份/恢复/打开文件夹） */
+data class SettingsNotice(val text: String, val isError: Boolean = false)
 
 /** 让某张便签置前、聚焦并闪烁一次的请求 */
 data class FocusRequest(val id: String, val tick: Int)

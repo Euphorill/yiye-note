@@ -29,6 +29,26 @@ class AppController(private val store: Store = Store()) {
     var trayMenu by mutableStateOf<TrayMenuState?>(null)
         private set
 
+    /** 高级设置浮窗（托盘菜单「高级设置…」打开）是否显示 */
+    var advancedSettingsOpen by mutableStateOf(false)
+        private set
+
+    /** 高级设置浮窗里的最近备份列表（时间倒序） */
+    var backups by mutableStateOf<List<BackupInfo>>(emptyList())
+        private set
+
+    /** 等待用户确认的恢复目标；非空时浮窗显示确认覆盖层 */
+    var pendingRestore by mutableStateOf<BackupInfo?>(null)
+        private set
+
+    /** 浮窗里的最近一次操作提示（备份/恢复/打开文件夹） */
+    var settingsNotice by mutableStateOf<SettingsNotice?>(null)
+        private set
+
+    /** 便签窗口重建代次：恢复备份后自增，Main 里所有便签窗口据此整体重建，不留旧文字/编辑态 */
+    var notesGeneration by mutableStateOf(0)
+        private set
+
     var searchOpen by mutableStateOf(false)
         private set
 
@@ -504,6 +524,115 @@ class AppController(private val store: Store = Store()) {
         trayMenu = null
     }
 
+    /** 打开高级设置浮窗：收起托盘菜单，刷新备份列表并清掉上一次的提示/确认状态 */
+    fun openAdvancedSettings() {
+        closeTrayMenu()
+        refreshBackups()
+        pendingRestore = null
+        settingsNotice = null
+        advancedSettingsOpen = true
+    }
+
+    fun closeAdvancedSettings() {
+        pendingRestore = null
+        advancedSettingsOpen = false
+    }
+
+    fun refreshBackups() {
+        backups = runCatching { store.listBackups() }.getOrElse { emptyList() }
+    }
+
+    /** 数据目录路径（给高级设置浮窗展示） */
+    fun dataDirPath(): String = store.dataDir.absolutePath
+
+    /** 在资源管理器里打开数据目录 */
+    fun openDataFolder() {
+        val dir = store.dataDir
+        runCatching {
+            if (!dir.isDirectory) dir.mkdirs()
+            ProcessBuilder("explorer.exe", dir.absolutePath).start()
+        }.onFailure { error ->
+            settingsNotice = SettingsNotice("无法打开数据文件夹：${messageOf(error)}", isError = true)
+        }
+    }
+
+    /** 立即备份当前数据，结果写进浮窗提示并刷新备份列表 */
+    fun backupNow() {
+        settingsNotice = try {
+            val info = store.backupNow()
+            SettingsNotice("已备份：${info.file.name}")
+        } catch (e: Exception) {
+            SettingsNotice("备份失败：${messageOf(e)}", isError = true)
+        }
+        refreshBackups()
+    }
+
+    /** 点某条备份的「恢复」：先只进入确认状态，真正恢复在 confirmRestore() 里做 */
+    fun requestRestore(backup: BackupInfo) {
+        pendingRestore = backup
+    }
+
+    fun cancelRestore() {
+        pendingRestore = null
+    }
+
+    /**
+     * 确认恢复：先给当前状态留一份快照 → 读取并校验所选备份 → 只替换便签（接口/自启开关保持当前值）
+     * → 重建全部便签窗口 → 立即 saveNow() → 刷新备份列表。
+     * 备份损坏/非法时只报错，不改动当前便签。
+     */
+    fun confirmRestore() {
+        val target = pendingRestore ?: return
+        pendingRestore = null
+        // 1) 先把当前状态落盘并做一份快照，恢复后后悔还能从这份快照找回
+        saveNow()
+        try {
+            store.backupNow()
+        } catch (e: Exception) {
+            refreshBackups()
+            settingsNotice = SettingsNotice("恢复前自动备份失败，已取消恢复：${messageOf(e)}", isError = true)
+            return
+        }
+        // 2) 读取并校验备份（解析到临时对象，非法直接报错，当前便签不动）
+        val restored = try {
+            store.loadBackup(target)
+        } catch (e: Exception) {
+            refreshBackups()
+            settingsNotice = SettingsNotice("恢复失败：${messageOf(e)}。当前便签没有改动。", isError = true)
+            return
+        }
+        // 3) 旧备份的坐标格式先迁移到当前版本，再与当前状态合并（只替换便签，保留 apiEnabled/autostart）
+        val migrated = runCatching { migrateLegacyBoundsIfNeeded(restored) }.getOrDefault(restored)
+        val merged = mergeRestoredState(snapshot(), migrated)
+        val now = System.currentTimeMillis()
+        pendingSave?.cancel(false)
+        notes.clear()
+        notes.addAll(merged.notes.map { it.restored(now) })
+        onboardingDone = merged.onboardingDone
+        // 备份里一张便签都没有时补一张空白便签，避免所有便签窗口消失导致应用退出
+        if (notes.isEmpty()) notes.add(blankNote(now))
+        notesGeneration += 1
+        saveNow()
+        refreshBackups()
+        settingsNotice = SettingsNotice("已恢复备份 ${target.file.name}，共 ${notes.size} 张便签")
+    }
+
+    /** 恢复进来的便签：补齐尺寸下限；旧备份没有时间戳就补当前时间，避免界面显示 1970 */
+    private fun NoteState.restored(now: Long): NoteState {
+        val sized = copy(
+            width = width.coerceAtLeast(MIN_NOTE_WIDTH),
+            height = height.coerceAtLeast(MIN_NOTE_HEIGHT)
+        )
+        return if (sized.createdAt <= 0L) {
+            sized.copy(createdAt = now, updatedAt = if (sized.updatedAt > 0L) sized.updatedAt else now)
+        } else {
+            sized
+        }
+    }
+
+    private fun messageOf(error: Throwable): String =
+        error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+
     fun saveSoon() {
         val snapshot = snapshot()
         pendingSave?.cancel(false)
@@ -529,4 +658,10 @@ class AppController(private val store: Store = Store()) {
         onboardingDone = onboardingDone,
         boundsVersion = CURRENT_BOUNDS_VERSION
     )
+
+    private companion object {
+        /** 与 updateBounds / LegacyBoundsMigration 保持一致的便签尺寸下限 */
+        const val MIN_NOTE_WIDTH = 200
+        const val MIN_NOTE_HEIGHT = 120
+    }
 }
