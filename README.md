@@ -21,7 +21,7 @@
 
 ![一叶便签动图演示](docs/preview.webp)
 
-<sub>动图约 0.7 MB（原 GIF 2.1 MB，已换成 WebP 省流量）。如果这里没动或没显示，也是同一原因：所在网络访问不了 GitHub 的图片服务器。发帖转载或离线看用 `docs/preview.gif`。</sub>
+<sub>动图约 0.5 MB（原 GIF 2.1 MB，已换成 WebP 并只保存每帧变化区域，加载和首次播放更轻）。如果这里没动或没显示，也是同一原因：所在网络访问不了 GitHub 的图片服务器。发帖转载或离线看用 `docs/preview.gif`。</sub>
 
 ## 安装
 
