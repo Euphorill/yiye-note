@@ -2,7 +2,9 @@
 
 **Windows 10 / 11 上的桌面便签：像纸片一样贴在桌面上，随手记，随手勾。**
 
-![一叶便签演示](docs/preview.gif)
+![一叶便签演示封面](docs/preview.jpg)
+
+<sub>静态封面；完整动图在下方「演示」一节。如果上面的图没显示：说明当前网络访问不了 GitHub 的图片服务器（raw.githubusercontent.com），不是页面坏了，文字说明见下方。</sub>
 
 - **纸片外观**：无边框、纸纹、投影、顶部胶带，阅读时微微倾斜，不像一个软件窗口。
 - **正文就是待办**：一行一件事，点一下方框就打勾，进度显示在标题栏和托盘。
@@ -14,6 +16,12 @@
 <!-- 上架 Microsoft Store 后，把商店按钮加在这里，并删掉这行注释：
 [![Microsoft Store](docs/store-badge.png)](https://apps.microsoft.com/detail/你的应用ID)
 -->
+
+## 演示
+
+![一叶便签动图演示](docs/preview.webp)
+
+<sub>动图约 0.7 MB（原 GIF 2.1 MB，已换成 WebP 省流量）。如果这里没动或没显示，也是同一原因：所在网络访问不了 GitHub 的图片服务器。发帖转载或离线看用 `docs/preview.gif`。</sub>
 
 ## 安装
 
