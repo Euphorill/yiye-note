@@ -81,7 +81,12 @@ data class AppState(
     /** 局域网 REST 接口是否开启（默认关闭） */
     val apiEnabled: Boolean = false,
     /** 是否已创建过首次启动的欢迎便签（删除后不再重建） */
-    val onboardingDone: Boolean = false
+    val onboardingDone: Boolean = false,
+    /**
+     * 便签坐标版本：旧文件没有该字段时 Gson 读出 0（v0.1.2 及更早，坐标是「逻辑坐标 ÷ 显示器缩放」），
+     * 新版保存写 2（逻辑坐标直存）。加载后由 LegacyBoundsMigration 迁移旧坐标。
+     */
+    val boundsVersion: Int = 0
 )
 
 /** 托盘菜单的屏幕坐标（像素） */

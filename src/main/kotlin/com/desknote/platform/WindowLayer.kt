@@ -7,14 +7,12 @@ import com.sun.jna.platform.win32.User32
 import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinDef.HWND
 import com.sun.jna.platform.win32.WinUser
-import com.sun.jna.platform.win32.WinUser.MONITORINFO
-import com.sun.jna.platform.win32.WinUser.WNDENUMPROC
 import com.sun.jna.ptr.IntByReference
 import java.awt.Window
 
 /**
  * 通过 Win32 控制窗口层级与窗口样式。
- * TOP：始终置顶；SMART：智能置顶（有全屏窗口时自动让位）；BOTTOM：压到所有普通窗口之下。
+ * TOP：始终置顶；SMART：智能置顶（所在显示器有全屏窗口时自动让位）；BOTTOM：压到所有普通窗口之下。
  */
 object WindowLayer {
 
@@ -22,6 +20,7 @@ object WindowLayer {
     private const val FLAGS = WinUser.SWP_NOMOVE or WinUser.SWP_NOSIZE or WinUser.SWP_NOACTIVATE
     private const val WS_EX_TOOLWINDOW = 0x00000080
     private const val WS_EX_APPWINDOW = 0x00040000
+    private const val WS_EX_NOACTIVATE = 0x08000000
 
     // Windows 内建的 z-order 伪句柄
     private val HWND_NOTOPMOST = HWND(Pointer.createConstant(-2L))
@@ -39,11 +38,14 @@ object WindowLayer {
         }
     }
 
-    /** 智能置顶：有全屏窗口时取消置顶，退出全屏后恢复 */
-    fun applySmart(window: Window, fullscreenActive: Boolean) {
+    /**
+     * 智能置顶：blocked = 这张便签所在显示器上有全屏窗口。
+     * blocked 时取消置顶并隐藏；退出全屏后恢复置顶与显示（位置、大小由 NoteWindow 保持不动）。
+     */
+    fun applySmart(window: Window, blocked: Boolean) {
         if (!isWindows) return
         runCatching {
-            val topmost = !fullscreenActive
+            val topmost = !blocked
             if (window.isAlwaysOnTop != topmost) window.isAlwaysOnTop = topmost
         }
     }
@@ -78,36 +80,70 @@ object WindowLayer {
     }
 
     /**
-     * 当前是否有一个“铺满整块显示器”的可见窗口。
+     * 当前哪些显示器上有全屏窗口（返回显示器稳定 ID 集合，如 `\\.\DISPLAY1`）。
+     * 每块屏独立判断：全屏窗口在哪块屏，只影响那块屏。
+     * 判定规则集中在 FullscreenRules（纯函数）：只认铺满显示器完整区域的可见窗口，
+     * 排除最小化、已最大化、DWM cloaked、自家进程、系统外壳窗口。
      * 不看焦点：全屏窗口失去焦点也算全屏，便签照样让位。
      */
-    fun hasFullscreenWindow(): Boolean {
-        if (!isWindows) return false
+    fun fullscreenMonitorIds(): Set<String> {
+        if (!isWindows) return emptySet()
         val ownPid = ProcessHandle.current().pid().toInt()
-        var found = false
+        val monitors = runCatching { Win32Display.enumerate() }.getOrElse { emptyList() }
+        if (monitors.isEmpty()) return emptySet()
+
+        val found = LinkedHashSet<String>()
+        val processNames = HashMap<Int, String>()
         runCatching {
-            User32.INSTANCE.EnumWindows(object : WNDENUMPROC {
+            User32.INSTANCE.EnumWindows(object : WinUser.WNDENUMPROC {
                 override fun callback(hwnd: HWND, data: Pointer?): Boolean {
-                    if (found) return false
                     if (!User32.INSTANCE.IsWindowVisible(hwnd)) return true
-                    val pid = IntByReference()
-                    User32.INSTANCE.GetWindowThreadProcessId(hwnd, pid)
-                    if (pid.value == ownPid) return true
-                    if (className(hwnd) in SHELL_CLASSES) return true
+                    val pidRef = IntByReference()
+                    User32.INSTANCE.GetWindowThreadProcessId(hwnd, pidRef)
+                    val pid = pidRef.value
+                    // 自家便签进程的窗口永远不算全屏
+                    if (pid == ownPid) return true
+                    val cls = className(hwnd)
+                    // 外壳类窗口（桌面/任务栏/开始菜单/通知中心/任务视图/Alt+Tab 等）直接跳过
+                    if (cls in FullscreenRules.SHELL_CLASSES) return true
+                    // 最小化窗口不算
+                    if (Win32Ext.isIconic(hwnd)) return true
+                    // 普通最大化窗口不算全屏（任务栏自动隐藏时会铺满整屏，必须靠最大化标记排除）
+                    val style = User32.INSTANCE.GetWindowLongPtr(hwnd, WinUser.GWL_STYLE).toLong()
+                    if ((style and WinUser.WS_MAXIMIZE.toLong()) != 0L || Win32Ext.isZoomed(hwnd)) return true
+                    // DWM cloaked（其他虚拟桌面 / UWP 后台挂起）不算
+                    if (Win32Ext.isCloaked(hwnd)) return true
+                    // 工具窗口 / 不可激活的覆盖层（NVIDIA GeForce Overlay 等）不算全屏应用
+                    val exStyle = User32.INSTANCE.GetWindowLongPtr(hwnd, WinUser.GWL_EXSTYLE).toLong()
+                    val toolWindow = (exStyle and WS_EX_TOOLWINDOW.toLong()) != 0L
+                    val noActivate = (exStyle and WS_EX_NOACTIVATE.toLong()) != 0L
+                    if (toolWindow || noActivate) return true
                     val rect = WinDef.RECT()
-                    User32.INSTANCE.GetWindowRect(hwnd, rect)
-                    if (rect.right - rect.left <= 0 || rect.bottom - rect.top <= 0) return true
-                    val monitor = User32.INSTANCE.MonitorFromWindow(hwnd, User32.MONITOR_DEFAULTTONEAREST)
-                        ?: return true
-                    val info = MONITORINFO()
-                    info.cbSize = info.size()
-                    User32.INSTANCE.GetMonitorInfo(monitor, info)
-                    val m = info.rcMonitor
-                    if (rect.left <= m.left && rect.top <= m.top &&
-                        rect.right >= m.right && rect.bottom >= m.bottom
-                    ) {
-                        found = true
-                        return false
+                    if (!User32.INSTANCE.GetWindowRect(hwnd, rect)) return true
+                    val windowRect = RectI(rect.left, rect.top, rect.right, rect.bottom)
+                    if (windowRect.width <= 0 || windowRect.height <= 0) return true
+                    // 至少完整盖住一块显示器才继续查进程名（省掉大量无关窗口的开销）
+                    if (monitors.none { FullscreenRules.coversMonitor(windowRect, it.full) }) return true
+                    val processName = processNames.getOrPut(pid) { Win32Ext.processName(pid) }
+                    val hwndValue = runCatching { Pointer.nativeValue(hwnd.pointer) }.getOrDefault(0L)
+                    for (monitor in monitors) {
+                        if (!FullscreenRules.coversMonitor(windowRect, monitor.full)) continue
+                        val snapshot = WindowSnapshot(
+                            hwnd = hwndValue,
+                            pid = pid,
+                            className = cls,
+                            processName = processName,
+                            rect = windowRect,
+                            visible = true,
+                            minimized = false,
+                            maximized = false,
+                            cloaked = false,
+                            toolWindow = false,
+                            noActivate = false,
+                            monitorId = monitor.id,
+                            monitorFull = monitor.full
+                        )
+                        if (FullscreenRules.isFullscreenWindow(snapshot, ownPid)) found.add(monitor.id)
                     }
                     return true
                 }
@@ -115,12 +151,6 @@ object WindowLayer {
         }
         return found
     }
-
-    // 桌面、任务栏、开始菜单等外壳窗口会铺满屏幕，但它们不算“全屏应用”
-    private val SHELL_CLASSES = setOf(
-        "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
-        "Windows.UI.Core.CoreWindow", "MultitaskingViewFrame", "XamlExplorerHostIslandWindow"
-    )
 
     private fun className(hwnd: HWND): String {
         val buf = CharArray(256)

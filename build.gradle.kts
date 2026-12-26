@@ -21,6 +21,8 @@ dependencies {
     implementation(compose.material3)
     implementation("net.java.dev.jna:jna-platform:5.14.0")
     implementation("com.google.code.gson:gson:2.11.0")
+    // 纯函数单元测试（不依赖真实桌面）
+    testImplementation("junit:junit:4.13.2")
 }
 
 kotlin {

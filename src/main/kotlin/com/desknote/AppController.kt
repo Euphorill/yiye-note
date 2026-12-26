@@ -5,15 +5,17 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.desknote.platform.Autostart
+import com.desknote.platform.CURRENT_BOUNDS_VERSION
 import com.desknote.platform.Hotkeys
+import com.desknote.platform.LayoutMath
 import com.desknote.platform.LocalApi
+import com.desknote.platform.ScreenLayout
+import com.desknote.platform.SizeI
+import com.desknote.platform.migrateLegacyBoundsIfNeeded
 import java.awt.EventQueue
-import java.awt.Toolkit
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import kotlin.math.ceil
-import kotlin.math.sqrt
 
 class AppController(private val store: Store = Store()) {
 
@@ -50,14 +52,13 @@ class AppController(private val store: Store = Store()) {
             onEdt { notes.firstOrNull { it.id == id }?.toApiMap() }
 
         override fun createNote(text: String, title: String): String? = onEdt {
-            val screen = Toolkit.getDefaultToolkit().screenSize
-            val offset = (notes.size % 6) * 28
             val now = System.currentTimeMillis()
+            val (x, y) = newNotePosition(notes.size)
             val note = NoteState(
                 title = title,
                 text = text,
-                x = (420 + offset).coerceAtLeast(0).coerceAtMost(screen.width - 120),
-                y = (240 + offset).coerceAtLeast(0).coerceAtMost(screen.height - 120),
+                x = x,
+                y = y,
                 visible = true,
                 createdAt = now,
                 updatedAt = now
@@ -156,7 +157,11 @@ class AppController(private val store: Store = Store()) {
 
     init {
         store.backup()
-        val state = store.load()
+        val loaded = store.load()
+        // v0.1.2 及更早保存的是「逻辑坐标 ÷ 显示器缩放」，升级后按当前显示器缩放迁移成逻辑坐标；
+        // 已经是新版本（boundsVersion >= 2）时原样返回，不会重复迁移。
+        val state = migrateLegacyBoundsIfNeeded(loaded)
+        val boundsMigrated = loaded.boundsVersion < CURRENT_BOUNDS_VERSION
         val now = System.currentTimeMillis()
         notes.addAll(state.notes.map { note ->
             // 旧数据没有时间戳，补一个，避免界面显示 1970
@@ -166,6 +171,8 @@ class AppController(private val store: Store = Store()) {
         if (state.apiEnabled && startApi()) apiEnabled = true
 
         onboardingDone = state.onboardingDone
+        // 迁移过就立刻落盘新版本号，避免下次启动重复迁移（放在 onboarding 之前，保存内容与后续逻辑一致）
+        if (boundsMigrated) saveNow()
         when {
             notes.isEmpty() -> {
                 notes.add(if (onboardingDone) blankNote(now) else welcomeNote(now))
@@ -181,18 +188,19 @@ class AppController(private val store: Store = Store()) {
     }
 
     private fun welcomeNote(now: Long): NoteState {
-        val screen = Toolkit.getDefaultToolkit().screenSize
         val width = 420
+        val height = 367
+        val (x, y) = centeredOnPrimary(width, height)
         return NoteState(
             title = "欢迎使用一叶便签",
             text = "- [ ] 点一下左边的方框，试试点选这条待办\n" +
                 "Ctrl+Alt+N 新建 · Ctrl+Alt+H 显示/隐藏全部\n" +
                 "我在任务栏右下角的托盘里，右键可以新建、搜索和设置",
             tags = listOf("入门"),
-            x = ((screen.width - width) / 2).coerceAtLeast(0),
-            y = (screen.height / 4).coerceAtLeast(0),
+            x = x,
+            y = y,
             width = width,
-            height = 367,
+            height = height,
             createdAt = now,
             updatedAt = now
         )
@@ -200,24 +208,38 @@ class AppController(private val store: Store = Store()) {
 
     /** 引导完成后便签被删空时新建一张空白便签，避免“零窗口”导致应用退出 */
     private fun blankNote(now: Long): NoteState {
-        val screen = Toolkit.getDefaultToolkit().screenSize
+        val width = 420
+        val height = 367
+        val (x, y) = centeredOnPrimary(width, height)
         return NoteState(
-            x = ((screen.width - 420) / 2).coerceAtLeast(0),
-            y = (screen.height / 4).coerceAtLeast(0),
-            width = 420,
-            height = 367,
+            x = x,
+            y = y,
+            width = width,
+            height = height,
             visible = true,
             createdAt = now,
             updatedAt = now
         )
     }
 
+    /** 主屏工作区内居中（欢迎/空白便签用） */
+    private fun centeredOnPrimary(width: Int, height: Int): Pair<Int, Int> {
+        val work = ScreenLayout.primary().logicalWork
+        return LayoutMath.centeredPosition(work, width, height)
+    }
+
+    /**
+     * 新建便签的位置：鼠标所在显示器的工作区（取不到鼠标所在屏就回退主屏），
+     * 相对工作区左上角错开摆放并夹紧，保证整个窗口不出工作区。
+     */
+    private fun newNotePosition(index: Int, width: Int = 280, height: Int = 240): Pair<Int, Int> {
+        val work = ScreenLayout.screenAtMouse().logicalWork
+        return LayoutMath.cascadePosition(work, width, height, index)
+    }
+
     fun newNote() {
-        val screen = Toolkit.getDefaultToolkit().screenSize
-        val offset = (notes.size % 6) * 28
-        val x = (420 + offset).coerceAtLeast(0).coerceAtMost(screen.width - 120)
-        val y = (240 + offset).coerceAtLeast(0).coerceAtMost(screen.height - 120)
         val now = System.currentTimeMillis()
+        val (x, y) = newNotePosition(notes.size)
         notes.add(NoteState(x = x, y = y, visible = true, createdAt = now, updatedAt = now))
         saveSoon()
     }
@@ -334,22 +356,16 @@ class AppController(private val store: Store = Store()) {
         }
     }
 
-    /** 网格排列：便签互相遮挡时一键铺开 */
+    /** 网格排列：便签互相遮挡时一键铺开。按活跃便签最多的那块屏的工作区排，不越界、不重叠 */
     fun arrangeGrid() {
         if (notes.isEmpty()) return
-        val screen = Toolkit.getDefaultToolkit().screenSize
-        val cols = ceil(sqrt(notes.size.toDouble())).toInt().coerceAtLeast(1)
-        val gapX = 16
-        val gapY = 16
-        val cellW = notes.maxOf { it.width } + gapX
-        val cellH = notes.maxOf { it.height } + gapY
-        val rows = ceil(notes.size.toDouble() / cols).toInt()
-        val startX = ((screen.width - cols * cellW) / 2).coerceAtLeast(16)
-        val startY = ((screen.height - rows * cellH) / 2).coerceAtLeast(16)
+        val work = ScreenLayout.arrangementScreen(notes).logicalWork
+        val positions = LayoutMath.gridPositions(work, notes.map { SizeI(it.width, it.height) })
         notes.forEachIndexed { i, note ->
+            val (x, y) = positions[i]
             notes[i] = note.copy(
-                x = startX + (i % cols) * cellW,
-                y = startY + (i / cols) * cellH,
+                x = x,
+                y = y,
                 visible = true,
                 collapsed = false
             )
@@ -357,14 +373,16 @@ class AppController(private val store: Store = Store()) {
         saveSoon()
     }
 
-    /** 右上角堆叠：像便签堆一样错位叠在屏幕右侧 */
+    /** 右上角堆叠：像便签堆一样错位叠在工作区右侧，全部留在工作区内 */
     fun arrangeStack() {
         if (notes.isEmpty()) return
-        val screen = Toolkit.getDefaultToolkit().screenSize
+        val work = ScreenLayout.arrangementScreen(notes).logicalWork
+        val positions = LayoutMath.stackPositions(work, notes.map { SizeI(it.width, it.height) })
         notes.forEachIndexed { i, note ->
+            val (x, y) = positions[i]
             notes[i] = note.copy(
-                x = (screen.width - note.width - 24 - i * 22).coerceAtLeast(16),
-                y = 60 + i * 18,
+                x = x,
+                y = y,
                 visible = true
             )
         }
@@ -500,6 +518,7 @@ class AppController(private val store: Store = Store()) {
         notes = notes.map { it.copy() },
         autostart = autostartEnabled,
         apiEnabled = apiEnabled,
-        onboardingDone = onboardingDone
+        onboardingDone = onboardingDone,
+        boundsVersion = CURRENT_BOUNDS_VERSION
     )
 }

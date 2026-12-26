@@ -54,7 +54,6 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -72,9 +71,12 @@ import com.desknote.WindowLevel
 import com.desknote.parseTaskLine
 import com.desknote.taskProgress
 import com.desknote.platform.FullscreenWatcher
+import com.desknote.platform.ScreenLayout
 import com.desknote.platform.WindowLayer
 import java.awt.EventQueue
 import java.awt.MouseInfo
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import java.awt.event.WindowAdapter
@@ -125,7 +127,6 @@ fun NoteWindow(note: NoteState, controller: AppController) {
         alwaysOnTop = false
     ) {
         val level by rememberUpdatedState(note.level)
-        val density = LocalDensity.current
         val noteId = note.id
 
         LaunchedEffect(Unit) {
@@ -133,23 +134,20 @@ fun NoteWindow(note: NoteState, controller: AppController) {
             WindowLayer.makeToolWindow(window)
         }
 
-        // 坐标从状态同步到窗口：拖拽结束保存的坐标与窗口一致，不会回跳；排列命令则靠这里生效
+        // 坐标从状态同步到窗口：拖拽结束保存的坐标与窗口一致，不会回跳；排列命令则靠这里生效。
+        // note.x/y 是逻辑坐标（AWT 用户空间，等于 Compose 的 dp），直接交给 setLocation；
+        // AWT 会按窗口所在显示器的 DPI 自动换算成物理像素，不再手工乘缩放比例。
         LaunchedEffect(note.x, note.y) {
-            val scale = window.graphicsConfiguration.defaultTransform.scaleX
-            val targetX = (note.x * scale).roundToInt()
-            val targetY = (note.y * scale).roundToInt()
-            if (abs(window.x - targetX) > 2 || abs(window.y - targetY) > 2) {
-                window.setLocation(targetX, targetY)
+            if (abs(window.x - note.x) > 2 || abs(window.y - note.y) > 2) {
+                window.setLocation(note.x, note.y)
                 window.repaint()
             }
         }
 
-        // 折叠：窗口缩到只留标题条；展开时恢复记住的高度
+        // 折叠：窗口缩到只留标题条；展开时恢复记住的高度（单位同样是逻辑坐标）
         LaunchedEffect(note.collapsed, note.height, note.width) {
-            val targetHeight = with(density) {
-                if (note.collapsed) collapsedWindowHeight().toPx() else note.height.dp.toPx()
-            }.roundToInt()
-            val targetWidth = with(density) { note.width.dp.toPx() }.roundToInt()
+            val targetHeight = if (note.collapsed) collapsedWindowHeight().value.roundToInt() else note.height
+            val targetWidth = note.width
             if (window.height != targetHeight || window.width != targetWidth) {
                 window.setSize(targetWidth, targetHeight)
                 window.repaint()
@@ -161,21 +159,46 @@ fun NoteWindow(note: NoteState, controller: AppController) {
             WindowLayer.apply(window, level)
         }
 
-        // 智能置顶：有全屏窗口时收起便签，全屏结束后恢复；由 WinEvent 事件驱动，不做轮询
+        // 智能置顶：只在这张便签所在显示器有全屏窗口时让位（隐藏 + 取消置顶），其他屏不受影响；
+        // 退出全屏后恢复显示和置顶，位置大小不变。由 WinEvent 事件驱动，不做轮询。
+        // 便签被拖到另一块屏（componentMoved）或切换层级（DisposableEffect 重启）时重新判断。
         DisposableEffect(level, window) {
             if (level != WindowLevel.SMART) {
                 hiddenByFullscreen = false
                 return@DisposableEffect onDispose { }
             }
-            val listener: (Boolean) -> Unit = { fullscreen ->
+            fun evaluate(ids: Set<String> = FullscreenWatcher.current) {
+                val monitorId = ScreenLayout.monitorIdOfWindow(window)
+                val blocked = monitorId != null && monitorId in ids
+                hiddenByFullscreen = blocked
+                WindowLayer.applySmart(window, blocked)
+            }
+            val listener: (Set<String>) -> Unit = { ids ->
                 EventQueue.invokeLater {
-                    hiddenByFullscreen = fullscreen
-                    WindowLayer.applySmart(window, fullscreen)
+                    if (currentLevel == WindowLevel.SMART) evaluate(ids)
                 }
             }
+            val moveListener = object : ComponentAdapter() {
+                override fun componentMoved(e: ComponentEvent) {
+                    EventQueue.invokeLater {
+                        if (currentLevel == WindowLevel.SMART) evaluate()
+                    }
+                }
+
+                override fun componentResized(e: ComponentEvent) {
+                    EventQueue.invokeLater {
+                        if (currentLevel == WindowLevel.SMART) evaluate()
+                    }
+                }
+            }
+            window.addComponentListener(moveListener)
             FullscreenWatcher.addListener(listener)
+            EventQueue.invokeLater {
+                if (currentLevel == WindowLevel.SMART) evaluate()
+            }
             onDispose {
                 FullscreenWatcher.removeListener(listener)
+                window.removeComponentListener(moveListener)
                 hiddenByFullscreen = false
             }
         }
@@ -238,14 +261,14 @@ private fun persistBounds(
     collapsed: Boolean
 ) {
     runCatching {
-        // AWT 坐标是物理像素，Compose 的 WindowPosition 用 dp，按屏幕缩放换算后保存
-        val scale = window.graphicsConfiguration.defaultTransform.scaleX
+        // AWT 的 window.x/y/width/height 本身就是逻辑坐标（用户空间，等于 Compose 的 dp），直接保存；
+        // 物理像素由系统按显示器 DPI 换算，不再手工乘除缩放比例。
         controller.updateBounds(
             id,
-            (window.x / scale).roundToInt(),
-            (window.y / scale).roundToInt(),
-            (window.width / scale).roundToInt(),
-            if (collapsed) null else (window.height / scale).roundToInt()
+            window.x,
+            window.y,
+            window.width,
+            if (collapsed) null else window.height
         )
     }
 }
