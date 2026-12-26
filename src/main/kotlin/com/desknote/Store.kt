@@ -1,6 +1,8 @@
 package com.desknote
 
 import com.google.gson.GsonBuilder
+import com.google.gson.JsonArray
+import com.google.gson.JsonParser
 import com.google.gson.TypeAdapter
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
@@ -53,9 +55,38 @@ class Store(
     private val file = File(dataDir, "notes.json")
     private val backupDir = File(dataDir, "backups")
 
+    /**
+     * 读取 notes.json。兼容旧版本文件：没有 archived 字段按空归档处理，便签/归档里没有 archivedAt 读出 0。
+     * Gson 用反射直接给字段赋值、不会走 Kotlin 默认值，所以这里先把归档区逐条解析出来，
+     * 再以空归档解析主体并补回；某条归档数据损坏只丢这一条，不影响活跃便签。
+     */
     fun load(): AppState = runCatching {
         if (!file.exists()) return@runCatching AppState()
-        gson.fromJson(file.readText(Charsets.UTF_8), AppState::class.java) ?: AppState()
+        val root = JsonParser.parseString(file.readText(Charsets.UTF_8))
+        if (!root.isJsonObject) return@runCatching AppState()
+        val obj = root.asJsonObject
+
+        val archivedNotes = obj.get("archived")
+            ?.takeIf { it.isJsonArray }
+            ?.asJsonArray
+            ?.mapNotNull { element ->
+                if (!element.isJsonObject) null else runCatching { gson.fromJson(element, NoteState::class.java) }.getOrNull()
+            }
+            .orEmpty()
+
+        val notesEl = obj.get("notes")
+        if (notesEl == null || !notesEl.isJsonArray) {
+            obj.add("notes", JsonArray())
+        } else {
+            // 非对象元素丢弃，避免一张坏数据拖垮整份便签文件
+            val cleaned = JsonArray()
+            notesEl.asJsonArray.forEach { item -> if (item.isJsonObject) cleaned.add(item) }
+            obj.add("notes", cleaned)
+        }
+        obj.add("archived", JsonArray())
+
+        val state = gson.fromJson(obj, AppState::class.java) ?: AppState()
+        state.copy(archived = archivedNotes)
     }.getOrElse { AppState() }
 
     fun save(state: AppState) {

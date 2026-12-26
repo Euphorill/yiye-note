@@ -65,7 +65,12 @@ data class NoteState(
     /** 锁定后只读，避免误改 */
     val locked: Boolean = false,
     val createdAt: Long = 0L,
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    /**
+     * 归档时间（毫秒）：0 表示活跃便签（默认值，旧 notes.json 没有该字段时读出 0）；
+     * > 0 表示已归档（软删除），只会出现在 AppState.archived 里。
+     */
+    val archivedAt: Long = 0L
 ) {
     /** 标题栏文字：标题为空则退回正文首行（待办行取去掉勾选框后的内容） */
     fun displayTitle(): String {
@@ -79,7 +84,13 @@ data class NoteState(
 }
 
 data class AppState(
+    /** 活跃便签：会创建窗口、渲染、出现在托盘列表/搜索/局域网接口里；现有代码都按“活跃便签”工作 */
     val notes: List<NoteState> = emptyList(),
+    /**
+     * 归档区（软删除）：不创建窗口、不渲染、不进托盘主列表/搜索/局域网接口/排列计数，数据保留到恢复或彻底删除。
+     * 旧 notes.json / 旧备份没有该字段时按空列表处理（Store.load 与 BackupValidator 各自做了兼容）。
+     */
+    val archived: List<NoteState> = emptyList(),
     val autostart: Boolean = false,
     /** 局域网 REST 接口是否开启（默认关闭） */
     val apiEnabled: Boolean = false,

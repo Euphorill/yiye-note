@@ -59,8 +59,8 @@ import java.util.Locale
 
 private val PanelWidth = 440
 private val PanelMaxHeight = 600
-private val PanelCard = Color(0xFFF7F7F8)
-private val PanelDanger = Color(0xFFB04A3A)
+internal val PanelCard = Color(0xFFF7F7F8)
+internal val PanelDanger = Color(0xFFB04A3A)
 private val PanelSuccess = Color(0xFF3F6B4A)
 private val PanelSwitchOn = Color(0xFF2E7D54)
 private val BackupTimeFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
@@ -394,7 +394,7 @@ private fun TogglePill(enabled: Boolean, onToggle: () -> Unit) {
 }
 
 @Composable
-private fun SmallButton(
+internal fun SmallButton(
     label: String,
     primary: Boolean = false,
     danger: Boolean = false,

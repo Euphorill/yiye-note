@@ -21,7 +21,11 @@ import java.util.concurrent.TimeUnit
 
 class AppController(private val store: Store = Store()) {
 
+    /** 活跃便签：窗口、托盘列表、搜索、局域网接口、排列计数都只看这里 */
     val notes = mutableStateListOf<NoteState>()
+
+    /** 归档区（软删除）：不建窗口、不渲染、不进托盘列表/搜索/接口，可在归档面板恢复或彻底删除 */
+    val archived = mutableStateListOf<NoteState>()
 
     var autostartEnabled by mutableStateOf(false)
         private set
@@ -43,6 +47,14 @@ class AppController(private val store: Store = Store()) {
 
     /** 浮窗里的最近一次操作提示（备份/恢复/打开文件夹） */
     var settingsNotice by mutableStateOf<SettingsNotice?>(null)
+        private set
+
+    /** 「已归档」面板是否显示（托盘菜单「已归档（N）」打开） */
+    var archivePanelOpen by mutableStateOf(false)
+        private set
+
+    /** 等待确认彻底删除的归档便签 id；非空时归档面板显示确认覆盖层 */
+    var pendingArchiveDelete by mutableStateOf<String?>(null)
         private set
 
     /** 便签窗口重建代次：恢复备份后自增，Main 里所有便签窗口据此整体重建，不留旧文字/编辑态 */
@@ -192,30 +204,37 @@ class AppController(private val store: Store = Store()) {
         val now = System.currentTimeMillis()
         notes.addAll(state.notes.map { note ->
             // 旧数据没有时间戳，补一个，避免界面显示 1970
-            if (note.createdAt <= 0L) note.copy(createdAt = now, updatedAt = if (note.updatedAt > 0L) note.updatedAt else now) else note
+            val filled = if (note.createdAt <= 0L) note.copy(createdAt = now, updatedAt = if (note.updatedAt > 0L) note.updatedAt else now) else note
+            // 活跃区的便签 archivedAt 一律为 0（防御手改/异常数据，保证 archivedAt > 0 只出现在归档区）
+            if (filled.archivedAt != 0L) filled.copy(archivedAt = 0L) else filled
         })
+        // 归档区：旧 notes.json 没有 archived 字段时是空列表；重复 id 剔除、缺失归档时间用现有时间戳兜底
+        archived.addAll(normalizeArchivedNotes(state.archived, notes.map { it.id }.toSet(), now))
         autostartEnabled = Autostart.isEnabled()
         if (state.apiEnabled && startApi()) apiEnabled = true
 
         onboardingDone = state.onboardingDone
         // 迁移过就立刻落盘新版本号，避免下次启动重复迁移（放在 onboarding 之前，保存内容与后续逻辑一致）
         if (boundsMigrated) saveNow()
-        when {
-            notes.isEmpty() -> {
-                if (onboardingDone) {
-                    // 引导完成后便签被删空（包括把三张模板全删掉）：只补一张空白便签，不重建模板
-                    notes.add(blankNote(now))
-                } else {
-                    // 全新安装首次启动：创建「今天 / 这周 / 灵感」三张模板便签，并排居中放在主屏工作区
-                    notes.addAll(TemplateNotes.create(ScreenLayout.primary().logicalWork, now))
-                    onboardingDone = true
-                }
+        when (startupEmptyAction(notes.size, archived.size, onboardingDone)) {
+            StartupEmptyAction.BLANK_NOTE -> {
+                // 引导完成后活跃便签被删空且没有归档（包括把三张模板全删掉）：只补一张空白便签，不重建模板
+                notes.add(blankNote(now))
                 saveNow()
             }
-            // 已有便签的旧版本升级用户：直接视为已完成引导，不新增模板
-            !onboardingDone -> {
+            StartupEmptyAction.TEMPLATES -> {
+                // 全新安装首次启动：创建「今天 / 这周 / 灵感」三张模板便签，并排居中放在主屏工作区
+                notes.addAll(TemplateNotes.create(ScreenLayout.primary().logicalWork, now))
                 onboardingDone = true
                 saveNow()
+            }
+            StartupEmptyAction.NONE -> {
+                // 已有便签的旧版本升级用户直接视为已完成引导；活跃为空但归档非空（异常首启状态）同样置位，
+                // 避免以后清空归档又重新创建模板。活跃为空时不补空白便签，由 Main 的兜底窗口保活。
+                if (!onboardingDone) {
+                    onboardingDone = true
+                    saveNow()
+                }
             }
         }
     }
@@ -319,8 +338,69 @@ class AppController(private val store: Store = Store()) {
         mutate(id) { it.copy(visible = false) }
     }
 
+    /**
+     * 归档便签（软删除）：移入归档区并撤下显示，便签窗口立刻消失；数据保留，可在「已归档」面板恢复。
+     * 归档后即使活跃区为空也不补空白便签：归档区非空时由兜底窗口保活，用户在归档面板里恢复或彻底删除。
+     */
+    fun archive(id: String) {
+        val result = moveToArchive(notes.toList(), archived.toList(), id, System.currentTimeMillis()) ?: return
+        notes.clear()
+        notes.addAll(result.first)
+        archived.clear()
+        archived.addAll(result.second)
+        saveSoon()
+    }
+
+    /** 恢复归档便签：移回活跃列表并显示出来（visible=true），窗口重新出现；原位置不在任何屏幕上时夹紧回可用屏幕 */
+    fun restoreArchived(id: String) {
+        if (pendingArchiveDelete == id) pendingArchiveDelete = null
+        val result = moveFromArchive(notes.toList(), archived.toList(), id, ScreenLayout.screens()) ?: return
+        notes.clear()
+        notes.addAll(result.first)
+        archived.clear()
+        archived.addAll(result.second)
+        saveSoon()
+    }
+
+    /** 打开「已归档」面板：收起托盘菜单，清掉上一次未确认的删除状态 */
+    fun openArchivePanel() {
+        closeTrayMenu()
+        pendingArchiveDelete = null
+        archivePanelOpen = true
+    }
+
+    fun closeArchivePanel() {
+        pendingArchiveDelete = null
+        archivePanelOpen = false
+    }
+
+    /** 归档面板里点「删除」：先进入确认状态，真正删除在 confirmDeleteArchived() 里做 */
+    fun requestDeleteArchived(id: String) {
+        if (archived.any { it.id == id }) pendingArchiveDelete = id
+    }
+
+    fun cancelDeleteArchived() {
+        pendingArchiveDelete = null
+    }
+
+    /** 确认彻底删除归档便签：从归档区永久移除并立即落盘（不可恢复） */
+    fun confirmDeleteArchived() {
+        val id = pendingArchiveDelete ?: return
+        pendingArchiveDelete = null
+        val removed = archived.removeAll { it.id == id }
+        if (removed) saveNow()
+    }
+
+    /**
+     * 删除活跃便签。删掉最后一张时：
+     *  - 归档区为空：按现有规则补一张空白便签兜底，避免零窗口；
+     *  - 归档区非空：不补空白便签，由 Main 的兜底窗口保活，可继续从归档面板恢复。
+     */
     fun delete(id: String) {
         notes.removeAll { it.id == id }
+        if (notes.isEmpty() && shouldAddBlankNote(notes.size, archived.size)) {
+            notes.add(blankNote(System.currentTimeMillis()))
+        }
         saveSoon()
     }
 
@@ -360,15 +440,8 @@ class AppController(private val store: Store = Store()) {
         focusNote(notes[next].id)
     }
 
-    fun search(query: String): List<NoteState> {
-        val q = query.trim()
-        if (q.isEmpty()) return notes
-        return notes.filter { note ->
-            note.displayTitle().contains(q, ignoreCase = true) ||
-                note.text.contains(q, ignoreCase = true) ||
-                note.tags.any { it.contains(q, ignoreCase = true) }
-        }
-    }
+    /** 搜索只搜活跃便签：归档便签像不存在一样搜不到 */
+    fun search(query: String): List<NoteState> = searchNotes(notes, query)
 
     /** 网格排列：便签互相遮挡时一键铺开。按活跃便签最多的那块屏的工作区排，不越界、不重叠 */
     fun arrangeGrid() {
@@ -607,14 +680,23 @@ class AppController(private val store: Store = Store()) {
         val now = System.currentTimeMillis()
         pendingSave?.cancel(false)
         notes.clear()
-        notes.addAll(merged.notes.map { it.restored(now) })
+        // 活跃区便签 archivedAt 一律归零（备份里活跃便签带异常 archivedAt 时也按活跃处理）
+        notes.addAll(merged.notes.map { it.restored(now).copy(archivedAt = 0L) })
+        archived.clear()
+        archived.addAll(normalizeArchivedNotes(merged.archived.map { it.restored(now) }, notes.map { it.id }.toSet(), now))
         onboardingDone = merged.onboardingDone
-        // 备份里一张便签都没有时补一张空白便签，避免所有便签窗口消失导致应用退出
-        if (notes.isEmpty()) notes.add(blankNote(now))
+        // 活跃与归档都为空时才补一张空白便签；备份里只有归档便签时保持活跃为空，由兜底窗口保活
+        if (shouldAddBlankNote(notes.size, archived.size)) notes.add(blankNote(now))
         notesGeneration += 1
         saveNow()
         refreshBackups()
-        settingsNotice = SettingsNotice("已恢复备份 ${target.file.name}，共 ${notes.size} 张便签")
+        settingsNotice = SettingsNotice(
+            if (archived.isEmpty()) {
+                "已恢复备份 ${target.file.name}，共 ${notes.size} 张便签"
+            } else {
+                "已恢复备份 ${target.file.name}，共 ${notes.size} 张便签、${archived.size} 张归档便签"
+            }
+        )
     }
 
     /** 恢复进来的便签：补齐尺寸下限；旧备份没有时间戳就补当前时间，避免界面显示 1970 */
@@ -653,6 +735,7 @@ class AppController(private val store: Store = Store()) {
 
     private fun snapshot() = AppState(
         notes = notes.map { it.copy() },
+        archived = archived.map { it.copy() },
         autostart = autostartEnabled,
         apiEnabled = apiEnabled,
         onboardingDone = onboardingDone,

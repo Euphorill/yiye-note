@@ -13,8 +13,10 @@ class BackupException(message: String, cause: Throwable? = null) : Exception(mes
  *
  * 先把整份 JSON 解析成临时对象树，逐项校验结构和关键字段，全部合法才返回 AppState；
  * 任何一处不合法都抛 [BackupException]，不会返回半成品，也不会改动任何现有数据。
- * 只读取便签相关内容（notes / onboardingDone / boundsVersion），apiEnabled、autostart
+ * 只读取便签相关内容（notes / archived / onboardingDone / boundsVersion），apiEnabled、autostart
  * 即使出现在备份里也会被忽略，由恢复时的合并逻辑保留当前值。
+ * archived（归档区）是可选的：旧备份没有该字段时按空归档处理；有的话必须是数组，
+ * 每个元素与便签结构一致（含 archivedAt 数字等），id 不能与活跃便签或归档区自身重复。
  */
 object BackupValidator {
 
@@ -37,20 +39,36 @@ object BackupValidator {
         val notes = ArrayList<NoteState>()
         val ids = HashSet<String>()
         notesElement.asJsonArray.forEachIndexed { index, element ->
-            val note = parseNote(index, element)
+            val note = parseNote(index, element, "便签")
             if (!ids.add(note.id)) throw BackupException("备份里有重复的便签 id：${note.id}")
             notes.add(note)
         }
 
+        // 归档区可选：旧备份没有 archived 字段时按空归档处理；出现就必须是合法数组
+        val archived = ArrayList<NoteState>()
+        val archivedElement = obj.get("archived")
+        if (archivedElement != null && !archivedElement.isJsonNull) {
+            if (!archivedElement.isJsonArray) {
+                throw BackupException("备份里的归档便签（archived）格式不对：应该是数组")
+            }
+            archivedElement.asJsonArray.forEachIndexed { index, element ->
+                val note = parseNote(index, element, "归档便签")
+                if (!ids.add(note.id)) throw BackupException("备份里有重复的便签 id：${note.id}")
+                archived.add(note)
+            }
+        }
+
         return AppState(
             notes = notes,
+            archived = archived,
             onboardingDone = boolOr(obj, "onboardingDone", false, "onboardingDone"),
             boundsVersion = intOr(obj, "boundsVersion", 0, "boundsVersion")
         )
     }
 
-    private fun parseNote(index: Int, element: JsonElement): NoteState {
-        val label = "第 ${index + 1} 张便签"
+    /** 解析单张便签；[noun] 用于错误信息里的称呼（便签 / 归档便签） */
+    private fun parseNote(index: Int, element: JsonElement, noun: String): NoteState {
+        val label = "第 ${index + 1} 张$noun"
         if (!element.isJsonObject) throw BackupException("$label 格式不对：不是对象")
         val obj = element.asJsonObject
 
@@ -59,6 +77,8 @@ object BackupValidator {
         val title = optString(obj, "title", "$label 的标题") ?: ""
         val text = optString(obj, "text", "$label 的正文")
             ?: throw BackupException("$label 缺少正文（text）")
+        val archivedAt = longOr(obj, "archivedAt", 0L, "$label 的归档时间")
+        if (archivedAt < 0L) throw BackupException("$label 的归档时间不能是负数")
 
         return NoteState(
             id = id,
@@ -75,7 +95,8 @@ object BackupValidator {
             collapsed = boolOr(obj, "collapsed", false, "$label 的 collapsed"),
             locked = boolOr(obj, "locked", false, "$label 的 locked"),
             createdAt = longOr(obj, "createdAt", 0L, "$label 的创建时间"),
-            updatedAt = longOr(obj, "updatedAt", 0L, "$label 的更新时间")
+            updatedAt = longOr(obj, "updatedAt", 0L, "$label 的更新时间"),
+            archivedAt = archivedAt
         )
     }
 
@@ -151,12 +172,13 @@ object BackupValidator {
 }
 
 /**
- * 恢复合并（纯函数）：只把备份里的便签和 onboardingDone 带回当前状态；
+ * 恢复合并（纯函数）：只把备份里的便签（活跃 notes + 归档 archived）和 onboardingDone 带回当前状态；
  * apiEnabled（局域网接口）与 autostart（开机自启）始终保留当前值，不被备份覆盖。
  * 传进来的 backup 坐标已迁移到当前版本，合并结果的 boundsVersion 统一记为 CURRENT_BOUNDS_VERSION。
  */
 fun mergeRestoredState(current: AppState, backup: AppState): AppState = current.copy(
     notes = backup.notes,
+    archived = backup.archived,
     onboardingDone = current.onboardingDone || backup.onboardingDone,
     boundsVersion = CURRENT_BOUNDS_VERSION
 )

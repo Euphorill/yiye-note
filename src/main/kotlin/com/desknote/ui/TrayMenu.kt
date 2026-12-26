@@ -46,7 +46,7 @@ private const val ROW_HEIGHT = 30
 private const val MENU_ROW_HEIGHT = 32
 private const val SEPARATOR_HEIGHT = 5
 private const val MENU_VERTICAL_PADDING = 8
-/** 主菜单固定行数：新建、搜索、网格排列、右上角堆叠、显示全部、隐藏全部、开机自启、高级设置、退出 */
+/** 主菜单固定行数：新建、搜索、网格排列、右上角堆叠、显示全部、隐藏全部、开机自启、高级设置、退出（不含「已归档」行） */
 private const val FIXED_ROWS = 9
 private const val FIXED_SEPARATORS = 6
 /** 非整数缩放下每行 dp→px 逐项取整的余量，避免最后一行被裁切 */
@@ -61,9 +61,13 @@ fun TrayMenuWindow(controller: AppController, onExit: () -> Unit) {
     }
 
     val notes = controller.notes
+    // 主列表只列活跃便签；归档便签不在这里出现
     val visibleRows = minOf(notes.size, VISIBLE_ROWS)
+    val archivedCount = controller.archived.size
     // 固定项（见 FIXED_ROWS / FIXED_SEPARATORS）+ 上下留白 + 便签列表（没有便签时是“还没有便签”占位行）
-    val fixedHeight = FIXED_ROWS * MENU_ROW_HEIGHT + FIXED_SEPARATORS * SEPARATOR_HEIGHT + MENU_VERTICAL_PADDING
+    // + 有归档时多出的「已归档（N）」一行，高度随之增加，避免最后一行被裁切
+    val archivedRowHeight = if (archivedCount > 0) MENU_ROW_HEIGHT else 0
+    val fixedHeight = FIXED_ROWS * MENU_ROW_HEIGHT + FIXED_SEPARATORS * SEPARATOR_HEIGHT + MENU_VERTICAL_PADDING + archivedRowHeight
     val notesHeight = if (notes.isEmpty()) ROW_HEIGHT else visibleRows * ROW_HEIGHT
     val menuHeight = (fixedHeight + notesHeight + HEIGHT_SLACK).dp
 
@@ -159,6 +163,11 @@ fun TrayMenuWindow(controller: AppController, onExit: () -> Unit) {
             MenuRow("隐藏全部  Ctrl+Alt+H") {
                 controller.closeTrayMenu()
                 controller.hideAll()
+            }
+            if (archivedCount > 0) {
+                MenuRow("已归档（$archivedCount）") {
+                    controller.openArchivePanel()
+                }
             }
             MenuRow(if (controller.autostartEnabled) "开机自启  ✓" else "开机自启") {
                 controller.toggleAutostart()

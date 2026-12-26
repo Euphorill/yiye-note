@@ -526,6 +526,13 @@ private fun MenuButton(
                 }
             )
             DropdownMenuItem(
+                text = { Text("归档") },
+                onClick = {
+                    expanded = false
+                    controller.archive(note.id)
+                }
+            )
+            DropdownMenuItem(
                 text = { Text("删除") },
                 onClick = {
                     expanded = false
