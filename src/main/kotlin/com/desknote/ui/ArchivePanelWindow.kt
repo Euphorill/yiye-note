@@ -15,10 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -191,12 +189,12 @@ private fun ArchivePanel(controller: AppController) {
                     fontSize = 10.sp,
                     lineHeight = 15.sp
                 )
-                Column(
-                    Modifier
+                ScrollHintBox(
+                    modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .padding(top = 4.dp)
-                        .verticalScroll(rememberScrollState())
+                        .padding(top = 4.dp),
+                    fadeColor = PanelCard
                 ) {
                     // 最近归档的排在最前面，找回时更容易找到
                     archived.sortedByDescending { it.archivedAt }.forEach { note ->

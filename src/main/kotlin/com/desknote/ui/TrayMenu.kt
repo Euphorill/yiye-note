@@ -9,13 +9,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -40,6 +39,7 @@ import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 
 private val MenuWidth = 250.dp
+private val MenuBackground = Color(0xFFF7F7F8)
 private val MenuInk = Color(0xFF2E2A24)
 private const val VISIBLE_ROWS = 8
 private const val ROW_HEIGHT = 30
@@ -108,7 +108,7 @@ fun TrayMenuWindow(controller: AppController, onExit: () -> Unit) {
             Modifier
                 .fillMaxSize()
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFFF7F7F8))
+                .background(MenuBackground)
                 .padding(vertical = 4.dp)
         ) {
             MenuRow("新建便签  Ctrl+Alt+N") {
@@ -128,11 +128,12 @@ fun TrayMenuWindow(controller: AppController, onExit: () -> Unit) {
                     Text("还没有便签", color = Color(0x662E2A24), fontSize = 12.sp)
                 }
             } else {
-                Column(
-                    Modifier
+                // 便签列表最多露出 VISIBLE_ROWS 行，超出时滚动并显示上下渐隐 + 右侧细滚动条
+                ScrollHintBox(
+                    modifier = Modifier
                         .fillMaxWidth()
-                        .height((visibleRows * ROW_HEIGHT).dp)
-                        .verticalScroll(rememberScrollState())
+                        .heightIn(max = (VISIBLE_ROWS * ROW_HEIGHT).dp),
+                    fadeColor = MenuBackground
                 ) {
                     notes.forEach { note ->
                         NoteRow(

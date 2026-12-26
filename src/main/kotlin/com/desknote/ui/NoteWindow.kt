@@ -21,8 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -35,8 +33,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -46,13 +46,19 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindow
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPosition
+import androidx.compose.ui.window.rememberDialogState
 import androidx.compose.ui.window.rememberWindowState
 import com.desknote.AppController
 import com.desknote.NoteColor
@@ -61,6 +67,7 @@ import com.desknote.WindowLevel
 import com.desknote.parseTaskLine
 import com.desknote.taskProgress
 import com.desknote.platform.FullscreenWatcher
+import com.desknote.platform.RectI
 import com.desknote.platform.ScreenLayout
 import com.desknote.platform.WindowLayer
 import java.awt.EventQueue
@@ -376,7 +383,7 @@ private fun Header(
             if (collapsed) persistBounds(note.id, controller, window, false)
             controller.setCollapsed(note.id, collapsed)
         }
-        MenuButton(note, controller, editing, onEditingChange)
+        MenuButton(note, controller, window, editing, onEditingChange)
     }
 }
 
@@ -418,128 +425,217 @@ private fun CollapseButton(collapsed: Boolean, onChange: (Boolean) -> Unit) {
     }
 }
 
+// 沿用原 material3 DropdownMenu 在浅色默认主题下的宽度、容器色、文字色、圆角与阴影高度，观感不变
+private val NoteMenuWidth = 208.dp
+private val NoteMenuShadowPad = 10.dp
+private val NoteMenuSurface = Color(0xFFF3EDF7)
+private val NoteMenuText = Color(0xFF1D1B20)
+private val NoteMenuShape = RoundedCornerShape(4.dp)
+
 @Composable
 private fun MenuButton(
     note: NoteState,
     controller: AppController,
+    window: java.awt.Window,
     editing: Boolean,
     onEditingChange: (Boolean) -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
-    DismissOnOutsideClick(expanded) { expanded = false }
+    // 菜单自己的窗口（DialogWindow）：点菜单范围之外的地方——包括便签本身和其它应用窗口——都要收起
+    val menuWindowRef = remember { arrayOfNulls<java.awt.Window>(1) }
+    DismissOnOutsideClick(
+        active = expanded,
+        isInside = { point ->
+            val menuWindow = menuWindowRef[0]
+            menuWindow != null && menuWindow.isVisible && menuWindow.bounds.contains(point)
+        }
+    ) { expanded = false }
+    // 「···」按钮在本窗口内的位置（Compose 像素），用于把菜单贴到按钮旁边
+    var anchorInWindow by remember { mutableStateOf(Rect.Zero) }
+    val density = LocalDensity.current.density
     val index = controller.notes.indexOfFirst { it.id == note.id } + 1
     Box {
         Box(
             modifier = Modifier
+                .onGloballyPositioned { anchorInWindow = it.boundsInWindow() }
                 .clip(RoundedCornerShape(6.dp))
                 .clickable { expanded = true }
                 .padding(horizontal = 7.dp, vertical = 2.dp)
         ) {
             Text("···", color = InkMuted, fontSize = 14.sp)
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            Text(
-                text = "#$index · 最后修改 ${formatTime(note.updatedAt)}",
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                color = InkMuted,
-                fontSize = 10.sp
-            )
-            DropdownMenuItem(
-                text = { Text(if (editing) "完成编辑" else "编辑内容") },
-                onClick = {
-                    expanded = false
-                    onEditingChange(!editing)
+        if (expanded) {
+            // 菜单只在展开时进入组合，每次打开滚动状态都是全新的，自然回到顶部。
+            // 不用 material3 DropdownMenu / Popup：它们是在便签窗口内部裁剪的图层，菜单高度会被
+            // 限成便签窗口高度，也无法在滚动内容上叠加固定渐隐与滚动条。这里用一个独立的
+            // 无边框透明 DialogWindow（仍属于本进程窗口，DismissOnOutsideClick 照常生效），
+            // 位置贴着「···」且限制在屏幕工作区内，内部用 ScrollHintBox 滚动并显示提示。
+            val scrollState = rememberScrollState()
+            val close: () -> Unit = { expanded = false }
+            val work = runCatching { ScreenLayout.screenOfWindow(window).logicalWork }
+                .getOrElse { RectI(window.x, window.y, window.x + window.width, window.y + window.height) }
+            val menuWidth = NoteMenuWidth.value.roundToInt()
+            val menuHeight = popupMenuMaxHeightDp(work.height)
+            val pad = NoteMenuShadowPad.value.roundToInt()
+            // 按钮在屏幕上的逻辑坐标（与 AWT 窗口坐标 / dp 同一空间）
+            val scale = if (density > 0f) density else 1f
+            val anchorLeft = window.x + anchorInWindow.left / scale
+            val anchorTop = window.y + anchorInWindow.top / scale
+            val anchorRight = window.x + anchorInWindow.right / scale
+            val anchorBottom = window.y + anchorInWindow.bottom / scale
+            // 右边缘与按钮右对齐，默认贴在按钮下方 2dp；下面放不下就翻到按钮上方，再不行就夹在工作区内
+            val cardX = (anchorRight.roundToInt() - menuWidth)
+                .coerceIn(work.left, (work.right - menuWidth).coerceAtLeast(work.left))
+            val below = anchorBottom.roundToInt() + 2
+            val cardY = if (below + menuHeight <= work.bottom) {
+                below
+            } else {
+                val above = anchorTop.roundToInt() - 2 - menuHeight
+                if (above >= work.top) above else (work.bottom - menuHeight).coerceAtLeast(work.top)
+            }
+            DialogWindow(
+                onCloseRequest = close,
+                state = rememberDialogState(
+                    position = WindowPosition.Absolute((cardX - pad).dp, (cardY - pad).dp),
+                    size = DpSize((menuWidth + pad * 2).dp, (menuHeight + pad * 2).dp)
+                ),
+                visible = true,
+                title = "一叶便签 菜单",
+                icon = AppIcon.painter(),
+                undecorated = true,
+                transparent = true,
+                resizable = false,
+                alwaysOnTop = true,
+                onPreviewKeyEvent = { event ->
+                    if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                        close()
+                        true
+                    } else {
+                        false
+                    }
                 }
-            )
-            DropdownMenuItem(
-                text = { Text(if (note.locked) "解锁" else "锁定（只读）") },
-                onClick = {
-                    expanded = false
-                    controller.setLocked(note.id, !note.locked)
-                }
-            )
-            DropdownMenuItem(
-                text = { Text(if (note.collapsed) "展开" else "折叠") },
-                onClick = {
-                    expanded = false
-                    controller.setCollapsed(note.id, !note.collapsed)
-                }
-            )
-            DropdownMenuItem(
-                text = { Text("新建便签") },
-                onClick = {
-                    expanded = false
-                    controller.newNote()
-                }
-            )
-            DropdownMenuItem(
-                text = { Text("层级：${note.level.label}") },
-                onClick = { controller.cycleLevel(note.id) }
-            )
-            DropdownMenuItem(
-                text = { Text("网格排列") },
-                onClick = {
-                    expanded = false
-                    controller.arrangeGrid()
-                }
-            )
-            DropdownMenuItem(
-                text = { Text("右上角堆叠") },
-                onClick = {
-                    expanded = false
-                    controller.arrangeStack()
-                }
-            )
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                NoteColor.entries.forEach { color ->
-                    Box(
+                // 注意：这里的 window 是便签窗口；菜单窗口用 this.window（DialogWindowScope）取，
+                // 失焦监听和焦点都放在菜单窗口自己身上，点便签或别的窗口时菜单才会正确收起。
+                val dialogWindow = this.window
+                DisposableEffect(dialogWindow) {
+                    menuWindowRef[0] = dialogWindow
+                    val listener = object : WindowAdapter() {
+                        override fun windowLostFocus(e: WindowEvent) {
+                            close()
+                        }
+                    }
+                    dialogWindow.addWindowListener(listener)
+                    onDispose {
+                        dialogWindow.removeWindowListener(listener)
+                        if (menuWindowRef[0] === dialogWindow) menuWindowRef[0] = null
+                    }
+                }
+                LaunchedEffect(dialogWindow) {
+                    dialogWindow.toFront()
+                    dialogWindow.requestFocus()
+                }
+                Box(Modifier.fillMaxSize().padding(NoteMenuShadowPad)) {
+                    ScrollHintBox(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(color.argb))
-                            .border(
-                                width = if (color == note.color) 1.5.dp else 1.dp,
-                                color = if (color == note.color) Ink else Color(0x33000000),
-                                shape = RoundedCornerShape(6.dp)
-                            )
-                            .clickable { controller.setColor(note.id, color) }
-                            .padding(horizontal = 6.dp, vertical = 3.dp)
+                            .fillMaxSize()
+                            .shadow(3.dp, NoteMenuShape, clip = false)
+                            .clip(NoteMenuShape)
+                            .background(NoteMenuSurface),
+                        scrollState = scrollState,
+                        fadeColor = NoteMenuSurface
                     ) {
-                        Text(color.label, color = Ink, fontSize = 10.sp)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "#$index · 最后修改 ${formatTime(note.updatedAt)}",
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            color = InkMuted,
+                            fontSize = 10.sp
+                        )
+                        NoteMenuItem(if (editing) "完成编辑" else "编辑内容") {
+                            close()
+                            onEditingChange(!editing)
+                        }
+                        NoteMenuItem(if (note.locked) "解锁" else "锁定（只读）") {
+                            close()
+                            controller.setLocked(note.id, !note.locked)
+                        }
+                        NoteMenuItem(if (note.collapsed) "展开" else "折叠") {
+                            close()
+                            controller.setCollapsed(note.id, !note.collapsed)
+                        }
+                        NoteMenuItem("新建便签") {
+                            close()
+                            controller.newNote()
+                        }
+                        NoteMenuItem("层级：${note.level.label}") {
+                            controller.cycleLevel(note.id)
+                        }
+                        NoteMenuItem("网格排列") {
+                            close()
+                            controller.arrangeGrid()
+                        }
+                        NoteMenuItem("右上角堆叠") {
+                            close()
+                            controller.arrangeStack()
+                        }
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            NoteColor.entries.forEach { color ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(Color(color.argb))
+                                        .border(
+                                            width = if (color == note.color) 1.5.dp else 1.dp,
+                                            color = if (color == note.color) Ink else Color(0x33000000),
+                                            shape = RoundedCornerShape(6.dp)
+                                        )
+                                        .clickable { controller.setColor(note.id, color) }
+                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                ) {
+                                    Text(color.label, color = Ink, fontSize = 10.sp)
+                                }
+                            }
+                        }
+                        NoteMenuItem("导出为图片…") {
+                            close()
+                            controller.openExport(note.id)
+                        }
+                        NoteMenuItem("隐藏") {
+                            close()
+                            controller.hide(note.id)
+                        }
+                        NoteMenuItem("归档") {
+                            close()
+                            controller.archive(note.id)
+                        }
+                        NoteMenuItem("删除") {
+                            close()
+                            controller.delete(note.id)
+                        }
+                        Spacer(Modifier.height(8.dp))
                     }
                 }
             }
-            DropdownMenuItem(
-                text = { Text("导出为图片…") },
-                onClick = {
-                    expanded = false
-                    controller.openExport(note.id)
-                }
-            )
-            DropdownMenuItem(
-                text = { Text("隐藏") },
-                onClick = {
-                    expanded = false
-                    controller.hide(note.id)
-                }
-            )
-            DropdownMenuItem(
-                text = { Text("归档") },
-                onClick = {
-                    expanded = false
-                    controller.archive(note.id)
-                }
-            )
-            DropdownMenuItem(
-                text = { Text("删除") },
-                onClick = {
-                    expanded = false
-                    controller.delete(note.id)
-                }
-            )
         }
+    }
+}
+
+/** 与原 material3 菜单项一致：48dp 高、左右 12dp 内边距、14sp 文字 */
+@Composable
+private fun NoteMenuItem(label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Text(label, color = NoteMenuText, fontSize = 14.sp)
     }
 }
 
