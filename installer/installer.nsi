@@ -49,7 +49,10 @@ VIAddVersionKey "LegalCopyright" "© 2026 ${APP_PUBLISHER}"
 Section "必选 - 程序文件" SEC_APP
   SectionIn RO
   SetShellVarContext current
-  nsExec::ExecToLog 'taskkill /F /IM ${APP_EXE}'
+  nsExec::ExecToLog 'taskkill /F /T /IM ${APP_EXE}'
+  ; 等旧进程完全退出、文件句柄释放后再清理旧目录；否则 RMDir 可能因文件仍被占用而失败，
+  ; 旧版本里本版已不再使用的 jar 会残留在 app 目录中
+  Sleep 800
   SetOutPath "$INSTDIR"
   ; 覆盖安装时清掉旧版本的 app/runtime，避免残留旧 jar 与新版本混在一起
   RMDir /r "$INSTDIR\app"
@@ -88,7 +91,8 @@ SectionEnd
 
 Section "Uninstall"
   SetShellVarContext current
-  nsExec::ExecToLog 'taskkill /F /IM ${APP_EXE}'
+  nsExec::ExecToLog 'taskkill /F /T /IM ${APP_EXE}'
+  Sleep 800
   Delete "$DESKTOP\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}\卸载 ${APP_NAME}.lnk"
