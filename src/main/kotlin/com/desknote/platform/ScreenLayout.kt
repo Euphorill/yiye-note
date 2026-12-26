@@ -128,7 +128,7 @@ object LayoutMath {
         return clampToWorkArea(work, width, height, work.left + baseX + offset, work.top + baseY + offset)
     }
 
-    /** 居中放置（用于欢迎/空白便签）：水平居中，垂直按工作区高度的比例定位 */
+    /** 居中放置（用于空白便签等单张居中场景）：水平居中，垂直按工作区高度的比例定位 */
     fun centeredPosition(work: RectI, width: Int, height: Int, yFraction: Double = 0.25): Pair<Int, Int> {
         val x = work.left + (work.width - width) / 2
         val y = work.top + (work.height * yFraction).toInt()

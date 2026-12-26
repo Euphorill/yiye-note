@@ -11,6 +11,7 @@ import com.desknote.platform.LayoutMath
 import com.desknote.platform.LocalApi
 import com.desknote.platform.ScreenLayout
 import com.desknote.platform.SizeI
+import com.desknote.platform.TemplateNotes
 import com.desknote.platform.migrateLegacyBoundsIfNeeded
 import java.awt.EventQueue
 import java.util.concurrent.Executors
@@ -152,7 +153,7 @@ class AppController(private val store: Store = Store()) {
     }
     private var pendingSave: ScheduledFuture<*>? = null
 
-    /** 欢迎便签是否已创建过；删除后不再重建 */
+    /** 首次启动模板是否已创建过；用户修改或删除后不再重建 */
     private var onboardingDone = false
 
     init {
@@ -175,35 +176,22 @@ class AppController(private val store: Store = Store()) {
         if (boundsMigrated) saveNow()
         when {
             notes.isEmpty() -> {
-                notes.add(if (onboardingDone) blankNote(now) else welcomeNote(now))
-                onboardingDone = true
+                if (onboardingDone) {
+                    // 引导完成后便签被删空（包括把三张模板全删掉）：只补一张空白便签，不重建模板
+                    notes.add(blankNote(now))
+                } else {
+                    // 全新安装首次启动：创建「今天 / 这周 / 灵感」三张模板便签，并排居中放在主屏工作区
+                    notes.addAll(TemplateNotes.create(ScreenLayout.primary().logicalWork, now))
+                    onboardingDone = true
+                }
                 saveNow()
             }
-            // 已有便签的旧版本升级用户：直接视为已完成引导，避免突然多出一张欢迎便签
+            // 已有便签的旧版本升级用户：直接视为已完成引导，不新增模板
             !onboardingDone -> {
                 onboardingDone = true
                 saveNow()
             }
         }
-    }
-
-    private fun welcomeNote(now: Long): NoteState {
-        val width = 420
-        val height = 367
-        val (x, y) = centeredOnPrimary(width, height)
-        return NoteState(
-            title = "欢迎使用一叶便签",
-            text = "- [ ] 点一下左边的方框，试试点选这条待办\n" +
-                "Ctrl+Alt+N 新建 · Ctrl+Alt+H 显示/隐藏全部\n" +
-                "我在任务栏右下角的托盘里，右键可以新建、搜索和设置",
-            tags = listOf("入门"),
-            x = x,
-            y = y,
-            width = width,
-            height = height,
-            createdAt = now,
-            updatedAt = now
-        )
     }
 
     /** 引导完成后便签被删空时新建一张空白便签，避免“零窗口”导致应用退出 */
@@ -222,7 +210,7 @@ class AppController(private val store: Store = Store()) {
         )
     }
 
-    /** 主屏工作区内居中（欢迎/空白便签用） */
+    /** 主屏工作区内居中（空白便签用） */
     private fun centeredOnPrimary(width: Int, height: Int): Pair<Int, Int> {
         val work = ScreenLayout.primary().logicalWork
         return LayoutMath.centeredPosition(work, width, height)
