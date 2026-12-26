@@ -1,24 +1,26 @@
 Unicode true
 SetCompressor /SOLID lzma
+; LZMA 字典从默认 8 MB 提高到 64 MB：安装包再压掉约 0.57 MB；再加大到 128 MB 只多省 25 KB，不划算
+SetCompressorDictSize 64
 
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 
 !define APP_NAME "一叶便签"
 !define APP_EXE "YiyeNote.exe"
-!define APP_VERSION "0.1.2"
+!define APP_VERSION "0.1.3"
 !define APP_PUBLISHER "YiyeNote"
 !define APP_SRC "..\build\compose\binaries\main\app\YiyeNote"
 !define ICON "..\icons\app.ico"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\YiyeNote"
 
 Name "${APP_NAME}"
-OutFile "..\build\installer\YiyeNote-0.1.2-setup.exe"
+OutFile "..\build\installer\YiyeNote-0.1.3-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\YiyeNote"
 InstallDirRegKey HKCU "Software\YiyeNote" "InstallDir"
 RequestExecutionLevel user
 
-VIProductVersion "0.1.2.0"
+VIProductVersion "0.1.3.0"
 VIAddVersionKey "ProductName" "${APP_NAME}"
 VIAddVersionKey "FileDescription" "${APP_NAME} 安装程序"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"
@@ -63,7 +65,7 @@ Section "必选 - 程序文件" SEC_APP
   WriteRegStr HKCU "${UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
-  WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" 135000
+  WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" 110000
 SectionEnd
 
 Section "开始菜单文件夹（默认）" SEC_MENU
@@ -79,7 +81,7 @@ Section "桌面快捷方式" SEC_DESKTOP
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_APP} "程序主体与卸载程序（约 129 MB）。"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SEC_APP} "程序主体与卸载程序（约 107 MB）。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_MENU} "在开始菜单创建「${APP_NAME}」文件夹，含启动与卸载快捷方式。"
   !insertmacro MUI_DESCRIPTION_TEXT ${SEC_DESKTOP} "在桌面创建「${APP_NAME}」快捷方式。"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
